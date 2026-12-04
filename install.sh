@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
-# Build and install the patched desktop stack pinned in versions.env:
-#   wlroots + labwc  -> $PREFIX (labwc finds wlroots through its rpath)
-#   dms              -> $PREFIX/bin/dms (patched QML shell embedded); /usr/bin/dms
-#                       is diverted to it, the apt dms package only supplies
-#                       dependencies and the systemd user unit
+# Build and install the desktop stack pinned in versions.env (upstream master
+# plus the henn patches):
+#   deps             -> libdrm + wayland-protocols in $PREFIX (newer than Ubuntu's)
+#   wlroots + labwc  -> $PREFIX (found through rpath $PREFIX/lib)
+#   quickshell       -> $PREFIX/bin/quickshell; /usr/bin/quickshell is diverted to it
+#   dms              -> $PREFIX/bin/dms (patched QML shell and the dux-qt-base
+#                       runtime embedded); /usr/bin/dms is diverted to it, the apt
+#                       dms package only supplies dependencies and the user unit
+#   greeter          -> $PREFIX/bin/dms-greeter, linked from /usr/local/bin
 # Run it again after changing versions.env; parts whose pin did not change are skipped.
 #
 # Usage: ./install.sh [--skip-apt] [--force] [component...]
-#   component: wlroots, labwc, dms (default: all)
+#   component: deps, wlroots, labwc, quickshell, dms, greeter (default: all)
 #   --skip-apt  do not add PPAs or install packages
 #   --force     rebuild even if the installed pin matches
+# HENN_JOBS sets the build parallelism (default 8; more can push a 16 GB
+# machine into swap during the C++ builds).
 set -euo pipefail
 
 cd "$(dirname "$(readlink -f "$0")")"
@@ -26,9 +32,9 @@ for arg in "$@"; do
     case $arg in
     --skip-apt) skip_apt=1 ;;
     --force) force=1 ;;
-    wlroots | labwc | dms) components+=("$arg") ;;
+    deps | wlroots | labwc | quickshell | dms | greeter) components+=("$arg") ;;
     -h | --help)
-        sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
         exit 0
         ;;
     *)
@@ -37,7 +43,12 @@ for arg in "$@"; do
         ;;
     esac
 done
-[ ${#components[@]} -gt 0 ] || components=(wlroots labwc dms)
+[ ${#components[@]} -gt 0 ] || components=(deps wlroots labwc quickshell dms greeter)
+
+JOBS=${HENN_JOBS:-8}
+export CMAKE_BUILD_PARALLEL_LEVEL=$JOBS
+# Our libdrm/wayland-protocols come before the system ones.
+PKGCONF=$PREFIX/lib/pkgconfig:$PREFIX/share/pkgconfig
 
 SUDO=
 [ "$(id -u)" -eq 0 ] || SUDO=sudo
@@ -82,8 +93,9 @@ meson_build() {
     local dir=$1
     shift
     rm -rf "$dir/build"
-    meson setup "$dir/build" "$dir" "$@"
-    ninja -C "$dir/build"
+    PKG_CONFIG_PATH=$PKGCONF meson setup "$dir/build" "$dir" \
+        -Dpkg_config_path="$PKGCONF" --wrap-mode=nofallback "$@"
+    ninja -C "$dir/build" -j "$JOBS"
     $SUDO ninja -C "$dir/build" install
 }
 
@@ -94,7 +106,9 @@ install_packages() {
     $SUDO add-apt-repository -y ppa:avengemedia/dms
     $SUDO add-apt-repository -y ppa:avengemedia/danklinux
 
-    # Build dependencies of wlroots 0.20 and labwc 0.20.
+    # Build dependencies of wlroots and labwc (libdrm and wayland-protocols
+    # come from source, see build_deps; the -dev packages are still needed
+    # by other build dependencies).
     $SUDO apt-get install -y --no-install-recommends \
         build-essential meson ninja-build pkg-config cmake gettext scdoc \
         wayland-protocols libwayland-dev libdrm-dev libpixman-1-dev \
@@ -107,22 +121,52 @@ install_packages() {
         libxml2-dev libglib2.0-dev libcairo2-dev libpango1.0-dev \
         librsvg2-dev libpng-dev libsfdo-dev
 
-    # dms is built from the fork (Go, toolchain version from its go.mod).
-    # The apt dms package still brings quickshell, the runtime dependencies
-    # and the systemd user unit.
+    # quickshell, and dux-qt-base inside dms and dms-greeter (a quickshell fork).
+    $SUDO apt-get install -y --no-install-recommends \
+        qt6-base-dev qt6-base-private-dev qt6-declarative-dev \
+        qt6-declarative-private-dev qt6-shadertools-dev qt6-wayland-dev \
+        qt6-wayland-private-dev qt6-svg-dev libcli11-dev spirv-tools \
+        libjemalloc-dev libpipewire-0.3-dev libpam0g-dev \
+        libpolkit-agent-1-dev libpolkit-gobject-1-dev libcpptrace-dev \
+        libunwind-dev
+
+    # dms and dms-greeter are built from the forks (Go, toolchain version from
+    # their go.mod). The apt dms package still brings the runtime
+    # dependencies and the systemd user unit; apt's quickshell is diverted.
     $SUDO apt-get install -y --no-install-recommends golang-go make
     $SUDO apt-get install -y dms
 }
 
+build_deps() {
+    if ! up_to_date LIBDRM "$LIBDRM_REF"; then
+        log "Building libdrm $LIBDRM_REF"
+        fetch libdrm "$LIBDRM_REPO" "$LIBDRM_REF"
+        meson_build "$SRC/libdrm" --prefix="$PREFIX" --libdir=lib \
+            --buildtype=release -Dtests=false -Dman-pages=disabled \
+            -Dvalgrind=disabled -Dcairo-tests=disabled
+        record_ref LIBDRM "$LIBDRM_REF"
+        force_wlroots=1
+    fi
+    if ! up_to_date WAYLAND_PROTOCOLS "$WAYLAND_PROTOCOLS_REF"; then
+        log "Installing wayland-protocols $WAYLAND_PROTOCOLS_REF"
+        fetch wayland-protocols "$WAYLAND_PROTOCOLS_REPO" "$WAYLAND_PROTOCOLS_REF"
+        meson_build "$SRC/wayland-protocols" --prefix="$PREFIX" --libdir=lib -Dtests=false
+        record_ref WAYLAND_PROTOCOLS "$WAYLAND_PROTOCOLS_REF"
+        force_wlroots=1
+    fi
+}
+
 build_wlroots() {
-    if up_to_date WLROOTS "$WLROOTS_REF"; then
+    if [ -z "${force_wlroots:-}" ] && up_to_date WLROOTS "$WLROOTS_REF"; then
         log "wlroots is already at $WLROOTS_REF"
         return
     fi
     log "Building wlroots $WLROOTS_REF"
     fetch wlroots "$WLROOTS_REPO" "$WLROOTS_REF"
+    # rpath: load our libdrm, not the older system one.
     meson_build "$SRC/wlroots" --prefix="$PREFIX" --libdir=lib \
-        --buildtype=release -Dexamples=false -Dxwayland=enabled
+        --buildtype=release -Dexamples=false -Dxwayland=enabled \
+        -Dc_link_args="-Wl,-rpath,$PREFIX/lib"
     record_ref WLROOTS "$WLROOTS_REF"
     # labwc must be relinked against the new wlroots.
     force_labwc=1
@@ -135,7 +179,7 @@ build_labwc() {
     fi
     log "Building labwc $LABWC_REF"
     fetch labwc "$LABWC_REPO" "$LABWC_REF"
-    PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" meson_build "$SRC/labwc" \
+    meson_build "$SRC/labwc" \
         --prefix="$PREFIX" --buildtype=release \
         -Dc_link_args="-Wl,-rpath,$PREFIX/lib" -Dxwayland=enabled
     if ! ldd "$PREFIX/bin/labwc" | grep -q "$PREFIX/lib/libwlroots"; then
@@ -143,6 +187,29 @@ build_labwc() {
         exit 1
     fi
     record_ref LABWC "$LABWC_REF"
+}
+
+build_quickshell() {
+    if up_to_date QUICKSHELL "$QUICKSHELL_REF" &&
+        [ "$(readlink /usr/bin/quickshell)" = "$PREFIX/bin/quickshell" ]; then
+        log "quickshell is already at $QUICKSHELL_REF"
+        return
+    fi
+    log "Building quickshell $QUICKSHELL_REF"
+    fetch quickshell "$QUICKSHELL_REPO" "$QUICKSHELL_REF"
+    rm -rf "$SRC/quickshell/build"
+    cmake -GNinja -S "$SRC/quickshell" -B "$SRC/quickshell/build" \
+        -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+        -DDISTRIBUTOR="henn-desktop (source build)"
+    ninja -C "$SRC/quickshell/build" -j "$JOBS"
+    $SUDO ninja -C "$SRC/quickshell/build" install
+    $SUDO ln -sfn quickshell "$PREFIX/bin/qs"
+    # /usr/bin/qs is a relative link to quickshell, so it follows along.
+    if [ "$(dpkg-divert --truename /usr/bin/quickshell)" != /usr/bin/quickshell.distrib ]; then
+        $SUDO dpkg-divert --local --rename --divert /usr/bin/quickshell.distrib --add /usr/bin/quickshell
+    fi
+    $SUDO ln -sfn "$PREFIX/bin/quickshell" /usr/bin/quickshell
+    record_ref QUICKSHELL "$QUICKSHELL_REF"
 }
 
 divert_dms() {
@@ -172,22 +239,41 @@ install_dms() {
     fetch dms "$DMS_REPO" "$DMS_REF"
     git -C "$SRC/dms" submodule update --init --recursive
 
-    # Same build as the distro packages: no self-update, shell embedded.
-    local arch
-    arch=$(go env GOARCH)
-    GOTOOLCHAIN=auto make -C "$SRC/dms/core" dist ARCH="$arch" DIST_OSES=linux
-    $SUDO install -Dm755 "$SRC/dms/core/bin/dms-linux-$arch" "$PREFIX/bin/dms"
+    # Same build as the distro packages: no self-update, shell embedded, plus
+    # the dux-qt-base runtime it dlopens (QTBASE=1).
+    GOTOOLCHAIN=auto make -C "$SRC/dms/core" build-distro QTBASE=1
+    $SUDO install -Dm755 "$SRC/dms/core/bin/dms" "$PREFIX/bin/dms"
     divert_dms
     install_dms_portal
     record_ref DMS "$DMS_REF"
     restart_dms=1
 }
 
+install_greeter() {
+    if up_to_date GREETER "$GREETER_REF" &&
+        [ "$(readlink /usr/local/bin/dms-greeter)" = "$PREFIX/bin/dms-greeter" ]; then
+        log "dms-greeter is already at $GREETER_REF"
+        return
+    fi
+    log "Building dms-greeter $GREETER_REF"
+    fetch dux-greeter "$GREETER_REPO" "$GREETER_REF"
+    git -C "$SRC/dux-greeter" submodule update --init --recursive
+    GOTOOLCHAIN=auto make -C "$SRC/dux-greeter/core" build QTBASE=1
+    $SUDO install -Dm755 "$SRC/dux-greeter/core/bin/dms-greeter" "$PREFIX/bin/dms-greeter"
+    # greetd runs /usr/local/bin/dms-greeter (through the labwc wrapper);
+    # apt's /usr/bin/dms-greeter stays for `dms-greeter sync` and its assets.
+    $SUDO ln -sfn "$PREFIX/bin/dms-greeter" /usr/local/bin/dms-greeter
+    record_ref GREETER "$GREETER_REF"
+}
+
 [ -n "$skip_apt" ] || install_packages
 mkdir -p "$SRC"
+wants deps && build_deps
 wants wlroots && build_wlroots
 wants labwc && build_labwc
+wants quickshell && build_quickshell
 wants dms && install_dms
+wants greeter && install_greeter
 
 if [ -n "${restart_dms:-}" ] && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] &&
     systemctl --user is-active --quiet dms 2>/dev/null; then
