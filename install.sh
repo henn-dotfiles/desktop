@@ -154,6 +154,15 @@ divert_dms() {
     $SUDO ln -sfn "$PREFIX/bin/dms" /usr/bin/dms
 }
 
+install_dms_portal() {
+    # Apps' file dialogs use the DMS file browser (xdg-desktop-portal
+    # FileChooser). /etc/xdg overrides labwc's packaged portals.conf.
+    $SUDO install -Dm644 "$SRC/dms/assets/dms.portal" /usr/share/xdg-desktop-portal/portals/dms.portal
+    printf '%s\n' '[preferred]' 'default=wlr;*' 'org.freedesktop.impl.portal.Inhibit=none' \
+        'org.freedesktop.impl.portal.FileChooser=dms;gtk' |
+        $SUDO install -Dm644 /dev/stdin /etc/xdg/xdg-desktop-portal/labwc-portals.conf
+}
+
 install_dms() {
     if up_to_date DMS "$DMS_REF" && [ "$(readlink /usr/bin/dms)" = "$PREFIX/bin/dms" ]; then
         log "dms is already at $DMS_REF"
@@ -169,6 +178,7 @@ install_dms() {
     GOTOOLCHAIN=auto make -C "$SRC/dms/core" dist ARCH="$arch" DIST_OSES=linux
     $SUDO install -Dm755 "$SRC/dms/core/bin/dms-linux-$arch" "$PREFIX/bin/dms"
     divert_dms
+    install_dms_portal
     record_ref DMS "$DMS_REF"
     restart_dms=1
 }
@@ -184,6 +194,7 @@ if [ -n "${restart_dms:-}" ] && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] &&
     log "Restarting the dms service"
     systemctl --user daemon-reload
     systemctl --user restart dms
+    systemctl --user try-restart xdg-desktop-portal
 fi
 
 log "Done. Installed pins ($STATE):"
