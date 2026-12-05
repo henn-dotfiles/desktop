@@ -8,10 +8,12 @@
 #                       runtime embedded); /usr/bin/dms is diverted to it, the apt
 #                       dms package only supplies dependencies and the user unit
 #   greeter          -> $PREFIX/bin/dms-greeter, linked from /usr/local/bin
+#   tlp              -> tlp, tlp-rdw and tlp-pd debs built from the fork; Ubuntu's
+#                       copies are pinned out (/etc/apt/preferences.d/henn-tlp)
 # Run it again after changing versions.env; parts whose pin did not change are skipped.
 #
 # Usage: ./install.sh [--skip-apt] [--force] [component...]
-#   component: deps, wlroots, labwc, quickshell, dms, greeter (default: all)
+#   component: deps, wlroots, labwc, quickshell, dms, greeter, tlp (default: all)
 #   --skip-apt  do not add PPAs or install packages
 #   --force     rebuild even if the installed pin matches
 # HENN_JOBS sets the build parallelism (default 8; more can push a 16 GB
@@ -32,9 +34,9 @@ for arg in "$@"; do
     case $arg in
     --skip-apt) skip_apt=1 ;;
     --force) force=1 ;;
-    deps | wlroots | labwc | quickshell | dms | greeter) components+=("$arg") ;;
+    deps | wlroots | labwc | quickshell | dms | greeter | tlp) components+=("$arg") ;;
     -h | --help)
-        sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
         exit 0
         ;;
     *)
@@ -43,7 +45,7 @@ for arg in "$@"; do
         ;;
     esac
 done
-[ ${#components[@]} -gt 0 ] || components=(deps wlroots labwc quickshell dms greeter)
+[ ${#components[@]} -gt 0 ] || components=(deps wlroots labwc quickshell dms greeter tlp)
 
 JOBS=${HENN_JOBS:-8}
 export CMAKE_BUILD_PARALLEL_LEVEL=$JOBS
@@ -135,6 +137,9 @@ install_packages() {
     # dependencies and the systemd user unit; apt's quickshell is diverted.
     $SUDO apt-get install -y --no-install-recommends golang-go make
     $SUDO apt-get install -y dms
+
+    # TLP debs (see install_tlp).
+    $SUDO apt-get install -y --no-install-recommends debhelper dh-python python3
 }
 
 build_deps() {
@@ -266,6 +271,32 @@ install_greeter() {
     record_ref GREETER "$GREETER_REF"
 }
 
+install_tlp() {
+    if up_to_date TLP "$TLP_REF" && dpkg-query -W -f='${Status}' tlp-pd 2>/dev/null | grep -q 'ok installed'; then
+        log "tlp is already at $TLP_REF"
+        return
+    fi
+    log "Building tlp $TLP_REF"
+    fetch TLP "$TLP_REPO" "$TLP_REF"
+    rm -f "$SRC"/tlp*.deb
+    (cd "$SRC/TLP" && dpkg-buildpackage -us -uc -b)
+
+    # Ubuntu ships TLP 1.8 without tlp-pd; never let apt swap ours for it.
+    $SUDO tee /etc/apt/preferences.d/henn-tlp >/dev/null <<'EOF'
+# TLP, TLP-RDW and TLP-PD are built from henn-dotfiles/TLP by henn-desktop.
+# Never take Ubuntu's versions, not even when they are newer.
+Package: tlp tlp-rdw tlp-pd power-profiles-daemon tuned tuned-ppd
+Pin: release o=Ubuntu
+Pin-Priority: -1
+EOF
+    # confold keeps a /etc/tlp.conf the user changed.
+    $SUDO apt-get install -y -o Dpkg::Options::=--force-confold \
+        "$SRC"/tlp_*.deb "$SRC"/tlp-rdw_*.deb "$SRC"/tlp-pd_*.deb
+    $SUDO systemctl restart tlp tlp-pd
+    record_ref TLP "$TLP_REF"
+    restart_dms=1
+}
+
 [ -n "$skip_apt" ] || install_packages
 mkdir -p "$SRC"
 wants deps && build_deps
@@ -274,6 +305,7 @@ wants labwc && build_labwc
 wants quickshell && build_quickshell
 wants dms && install_dms
 wants greeter && install_greeter
+wants tlp && install_tlp
 
 if [ -n "${restart_dms:-}" ] && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] &&
     systemctl --user is-active --quiet dms 2>/dev/null; then
