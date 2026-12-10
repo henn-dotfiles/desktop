@@ -8,13 +8,16 @@
 #                       dms package only supplies dependencies and the user unit
 #   greeter          -> $PREFIX/bin/dms-greeter, linked from /usr/local/bin
 #   tlp              -> tlp, tlp-rdw and tlp-pd debs built from the fork; Ubuntu's
-#                       copies are pinned out (/etc/apt/preferences.d/henn-tlp)
+#                       copies are pinned out (/etc/apt/preferences.d/henn-tlp);
+#                       laptops only, unless asked for by name
+#   dotfiles         -> cloned to ~/dotfiles (HENN_DOTFILES), whose install.sh runs
 # Run it again after changing versions.env; parts whose pin did not change are skipped.
 #
-# Usage: ./install.sh [--skip-apt] [--force] [component...]
-#   component: wlroots, labwc, quickshell, dms, greeter, tlp (default: all)
+# Usage: ./install.sh [--skip-apt] [--force] [--no-dotfiles] [component...]
+#   component: wlroots, labwc, quickshell, dms, greeter, tlp, dotfiles (default: all)
 #   --skip-apt  do not add PPAs or install packages
 #   --force     rebuild even if the installed pin matches
+#   --no-dotfiles  leave the dotfiles out
 # HENN_JOBS sets the build parallelism (default 8; more can push a 16 GB
 # machine into swap during the C++ builds).
 set -euo pipefail
@@ -28,14 +31,16 @@ STATE=$PREFIX/share/henn-desktop/installed.env
 
 skip_apt=
 force=
+no_dotfiles=
 components=()
 for arg in "$@"; do
     case $arg in
     --skip-apt) skip_apt=1 ;;
     --force) force=1 ;;
-    wlroots | labwc | quickshell | dms | greeter | tlp) components+=("$arg") ;;
+    --no-dotfiles) no_dotfiles=1 ;;
+    wlroots | labwc | quickshell | dms | greeter | tlp | dotfiles) components+=("$arg") ;;
     -h | --help)
-        sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
         exit 0
         ;;
     *)
@@ -44,7 +49,11 @@ for arg in "$@"; do
         ;;
     esac
 done
-[ ${#components[@]} -gt 0 ] || components=(wlroots labwc quickshell dms greeter tlp)
+if [ ${#components[@]} -eq 0 ]; then
+    components=(wlroots labwc quickshell dms greeter)
+    compgen -G '/sys/class/power_supply/BAT*' >/dev/null && components+=(tlp)
+    [ -n "$no_dotfiles" ] || components+=(dotfiles)
+fi
 
 JOBS=${HENN_JOBS:-8}
 export CMAKE_BUILD_PARALLEL_LEVEL=$JOBS
@@ -138,6 +147,13 @@ install_packages() {
 
     # TLP debs (see install_tlp).
     $SUDO apt-get install -y --no-install-recommends debhelper dh-python python3
+
+    # What the dotfiles configure or run.
+    if wants dotfiles; then
+        $SUDO apt-get install -y stow keyd alacritty wlr-randr \
+            xdg-desktop-portal-wlr breeze-cursor-theme fonts-noto-core \
+            x11-xserver-utils
+    fi
 }
 
 # Protocol XML and enum headers for the wlroots and labwc builds, kept out of
@@ -287,6 +303,18 @@ EOF
     restart_dms=1
 }
 
+install_dotfiles() {
+    local dir=${HENN_DOTFILES:-$HOME/dotfiles}
+    if [ ! -e "$dir" ]; then
+        git clone "$DOTFILES_REPO" "$dir"
+    elif [ "$(git -C "$dir" remote get-url origin 2>/dev/null)" != "$DOTFILES_REPO" ]; then
+        echo "$dir is not a clone of $DOTFILES_REPO: skipping the dotfiles (set HENN_DOTFILES to use another directory)" >&2
+        return 0
+    fi
+    log "Installing the dotfiles from $dir"
+    "$dir/install.sh"
+}
+
 [ -n "$skip_apt" ] || install_packages
 mkdir -p "$SRC"
 wants wlroots && build_wlroots
@@ -295,6 +323,7 @@ wants quickshell && build_quickshell
 wants dms && install_dms
 wants greeter && install_greeter
 wants tlp && install_tlp
+wants dotfiles && install_dotfiles
 
 if [ -n "${restart_dms:-}" ] && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] &&
     systemctl --user is-active --quiet dms 2>/dev/null; then

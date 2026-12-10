@@ -11,7 +11,8 @@ dependency we do not patch comes from Ubuntu's repositories:
 | quickshell master | [quickshell](https://git.outfoxxed.me/quickshell/quickshell) (unpatched) | `/opt/henn/bin/quickshell` |
 | DMS master | [henn-dotfiles/dux-shell](https://github.com/henn-dotfiles/dux-shell) | `/opt/henn/bin/dms` |
 | dms-greeter master | [henn-dotfiles/dux-greeter](https://github.com/henn-dotfiles/dux-greeter) | `/opt/henn/bin/dms-greeter` |
-| TLP, TLP-RDW, TLP-PD master | [henn-dotfiles/TLP](https://github.com/henn-dotfiles/TLP) | debs `tlp`, `tlp-rdw`, `tlp-pd` |
+| TLP, TLP-RDW, TLP-PD master | [henn-dotfiles/TLP](https://github.com/henn-dotfiles/TLP) | debs `tlp`, `tlp-rdw`, `tlp-pd` (laptops only) |
+| Dotfiles | [henn-dotfiles/dotfiles](https://github.com/henn-dotfiles/dotfiles) | `~/dotfiles`, linked into `$HOME` |
 
 Each patch is a commit on a `henn/<name>` branch of its fork. The forks merge
 their patch branches into `henn/main`, and `PATCHED.md` in each fork lists
@@ -52,19 +53,21 @@ The script:
    `/etc/apt/preferences.d/henn-tlp`, and installs the debs keeping a changed
    `/etc/tlp.conf`. Ubuntu's TLP 1.8 has no `tlp-pd`, which DMS needs for
    power profiles.
-9. Restarts the `dms` user service if it is running.
+9. Clones the dotfiles to `~/dotfiles` if they aren't there and runs their
+   `install.sh`. Files it replaces are backed up.
+10. Restarts the `dms` user service if it is running.
 
 The installed pins are recorded in `/opt/henn/share/henn-desktop/installed.env`.
 Running `./install.sh` again rebuilds only the components whose pin changed.
 
 Options: `--skip-apt` skips step 1, `--force` rebuilds everything, and
-component names (`wlroots`, `labwc`, `quickshell`, `dms`, `greeter`, `tlp`)
-limit the run to those. `PREFIX` and `HENN_SRC` override the install and
+component names (`wlroots`, `labwc`, `quickshell`, `dms`, `greeter`, `tlp`,
+`dotfiles`) limit the run to those. `--no-dotfiles` leaves the dotfiles out,
+and `HENN_DOTFILES` puts them in another directory. `PREFIX` and `HENN_SRC` override the install and
 source directories. `HENN_JOBS` sets the build parallelism (default 8).
 
-Start the session with `/opt/henn/bin/labwc`. The session entry and its
-launcher (NVIDIA/HDMI handling) are in
-[henn-dotfiles/dotfiles](https://github.com/henn-dotfiles/dotfiles).
+Then log out and pick "labwc (henn)" on the login screen. Without the
+dotfiles, start the session with `/opt/henn/bin/labwc`.
 
 ## Adding a patch
 
