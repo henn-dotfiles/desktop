@@ -1,11 +1,11 @@
 # henn-desktop
 
-Builds and installs the patched desktop stack on Ubuntu 26.04. Everything
-follows upstream master ("rolling"), with the henn patches on top:
+Builds and installs the patched desktop stack on Ubuntu 26.04. The stack
+follows upstream master ("rolling"), with the henn patches on top. Every
+dependency we do not patch comes from Ubuntu's repositories:
 
 | Component | Source | Installed to |
 |---|---|---|
-| libdrm 2.4.134, wayland-protocols 1.50 | upstream tags | `/opt/henn/lib`, `/opt/henn/share` |
 | wlroots master (0.21.0-dev) | [henn-dotfiles/wlroots](https://github.com/henn-dotfiles/wlroots) | `/opt/henn/lib` |
 | labwc master | [henn-dotfiles/labwc](https://github.com/henn-dotfiles/labwc) | `/opt/henn/bin/labwc` |
 | quickshell master | [quickshell](https://git.outfoxxed.me/quickshell/quickshell) (unpatched) | `/opt/henn/bin/quickshell` |
@@ -33,9 +33,8 @@ The script:
 1. Adds the DMS PPAs (`ppa:avengemedia/dms`, `ppa:avengemedia/danklinux`)
    and installs the build dependencies, Go and the `dms` package.
 2. Clones the sources at the pinned refs into `~/.cache/henn-desktop/src`.
-3. Builds libdrm and wayland-protocols into `/opt/henn`. wlroots master needs
-   newer ones than Ubuntu ships. The apt packages stay installed and keep
-   getting updates; only our binaries load these (rpath `/opt/henn/lib`).
+3. Prepares wayland-protocols 1.50 in the cache directory for the wlroots and
+   labwc builds (Ubuntu's 1.47 is too old). It is not installed.
 4. Builds wlroots into `/opt/henn`, then labwc against it. The apt
    `libwlroots` is left alone.
 5. Builds quickshell into `/opt/henn` and diverts `/usr/bin/quickshell` (and
@@ -59,7 +58,7 @@ The installed pins are recorded in `/opt/henn/share/henn-desktop/installed.env`.
 Running `./install.sh` again rebuilds only the components whose pin changed.
 
 Options: `--skip-apt` skips step 1, `--force` rebuilds everything, and
-component names (`deps`, `wlroots`, `labwc`, `quickshell`, `dms`, `greeter`, `tlp`)
+component names (`wlroots`, `labwc`, `quickshell`, `dms`, `greeter`, `tlp`)
 limit the run to those. `PREFIX` and `HENN_SRC` override the install and
 source directories. `HENN_JOBS` sets the build parallelism (default 8).
 

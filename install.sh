@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Build and install the desktop stack pinned in versions.env (upstream master
-# plus the henn patches):
-#   deps             -> libdrm + wayland-protocols in $PREFIX (newer than Ubuntu's)
+# plus the henn patches); every other dependency is Ubuntu's:
 #   wlroots + labwc  -> $PREFIX (found through rpath $PREFIX/lib)
 #   quickshell       -> $PREFIX/bin/quickshell; /usr/bin/quickshell is diverted to it
 #   dms              -> $PREFIX/bin/dms (patched QML shell and the dux-qt-base
@@ -13,7 +12,7 @@
 # Run it again after changing versions.env; parts whose pin did not change are skipped.
 #
 # Usage: ./install.sh [--skip-apt] [--force] [component...]
-#   component: deps, wlroots, labwc, quickshell, dms, greeter, tlp (default: all)
+#   component: wlroots, labwc, quickshell, dms, greeter, tlp (default: all)
 #   --skip-apt  do not add PPAs or install packages
 #   --force     rebuild even if the installed pin matches
 # HENN_JOBS sets the build parallelism (default 8; more can push a 16 GB
@@ -34,9 +33,9 @@ for arg in "$@"; do
     case $arg in
     --skip-apt) skip_apt=1 ;;
     --force) force=1 ;;
-    deps | wlroots | labwc | quickshell | dms | greeter | tlp) components+=("$arg") ;;
+    wlroots | labwc | quickshell | dms | greeter | tlp) components+=("$arg") ;;
     -h | --help)
-        sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
         exit 0
         ;;
     *)
@@ -45,12 +44,13 @@ for arg in "$@"; do
         ;;
     esac
 done
-[ ${#components[@]} -gt 0 ] || components=(deps wlroots labwc quickshell dms greeter tlp)
+[ ${#components[@]} -gt 0 ] || components=(wlroots labwc quickshell dms greeter tlp)
 
 JOBS=${HENN_JOBS:-8}
 export CMAKE_BUILD_PARALLEL_LEVEL=$JOBS
-# Our libdrm/wayland-protocols come before the system ones.
-PKGCONF=$PREFIX/lib/pkgconfig:$PREFIX/share/pkgconfig
+# wlroots is found in $PREFIX, the build-only wayland-protocols in $BUILD_PREFIX.
+BUILD_PREFIX=$SRC/build-prefix
+PKGCONF=$PREFIX/lib/pkgconfig:$BUILD_PREFIX/share/pkgconfig
 
 SUDO=
 [ "$(id -u)" -eq 0 ] || SUDO=sudo
@@ -97,7 +97,7 @@ meson_build() {
     rm -rf "$dir/build"
     PKG_CONFIG_PATH=$PKGCONF meson setup "$dir/build" "$dir" \
         -Dpkg_config_path="$PKGCONF" --wrap-mode=nofallback "$@"
-    ninja -C "$dir/build" -j "$JOBS"
+    CPATH=$BUILD_PREFIX/include ninja -C "$dir/build" -j "$JOBS"
     $SUDO ninja -C "$dir/build" install
 }
 
@@ -108,9 +108,7 @@ install_packages() {
     $SUDO add-apt-repository -y ppa:avengemedia/dms
     $SUDO add-apt-repository -y ppa:avengemedia/danklinux
 
-    # Build dependencies of wlroots and labwc (libdrm and wayland-protocols
-    # come from source, see build_deps; the -dev packages are still needed
-    # by other build dependencies).
+    # Build dependencies of wlroots and labwc.
     $SUDO apt-get install -y --no-install-recommends \
         build-essential meson ninja-build pkg-config cmake gettext scdoc \
         wayland-protocols libwayland-dev libdrm-dev libpixman-1-dev \
@@ -142,36 +140,27 @@ install_packages() {
     $SUDO apt-get install -y --no-install-recommends debhelper dh-python python3
 }
 
-build_deps() {
-    if ! up_to_date LIBDRM "$LIBDRM_REF"; then
-        log "Building libdrm $LIBDRM_REF"
-        fetch libdrm "$LIBDRM_REPO" "$LIBDRM_REF"
-        meson_build "$SRC/libdrm" --prefix="$PREFIX" --libdir=lib \
-            --buildtype=release -Dtests=false -Dman-pages=disabled \
-            -Dvalgrind=disabled -Dcairo-tests=disabled
-        record_ref LIBDRM "$LIBDRM_REF"
-        force_wlroots=1
-    fi
-    if ! up_to_date WAYLAND_PROTOCOLS "$WAYLAND_PROTOCOLS_REF"; then
-        log "Installing wayland-protocols $WAYLAND_PROTOCOLS_REF"
-        fetch wayland-protocols "$WAYLAND_PROTOCOLS_REPO" "$WAYLAND_PROTOCOLS_REF"
-        meson_build "$SRC/wayland-protocols" --prefix="$PREFIX" --libdir=lib -Dtests=false
-        record_ref WAYLAND_PROTOCOLS "$WAYLAND_PROTOCOLS_REF"
-        force_wlroots=1
-    fi
+# Protocol XML and enum headers for the wlroots and labwc builds, kept out of
+# the system. Remove once Ubuntu's wayland-protocols is >= 1.48.
+build_wayland_protocols() {
+    log "Preparing wayland-protocols $WAYLAND_PROTOCOLS_REF (build only)"
+    fetch wayland-protocols "$WAYLAND_PROTOCOLS_REPO" "$WAYLAND_PROTOCOLS_REF"
+    rm -rf "$SRC/wayland-protocols/build" "$BUILD_PREFIX"
+    meson setup "$SRC/wayland-protocols/build" "$SRC/wayland-protocols" \
+        --prefix="$BUILD_PREFIX" -Dtests=false
+    ninja -C "$SRC/wayland-protocols/build" install
 }
 
 build_wlroots() {
-    if [ -z "${force_wlroots:-}" ] && up_to_date WLROOTS "$WLROOTS_REF"; then
+    if up_to_date WLROOTS "$WLROOTS_REF"; then
         log "wlroots is already at $WLROOTS_REF"
         return
     fi
     log "Building wlroots $WLROOTS_REF"
+    build_wayland_protocols
     fetch wlroots "$WLROOTS_REPO" "$WLROOTS_REF"
-    # rpath: load our libdrm, not the older system one.
     meson_build "$SRC/wlroots" --prefix="$PREFIX" --libdir=lib \
-        --buildtype=release -Dexamples=false -Dxwayland=enabled \
-        -Dc_link_args="-Wl,-rpath,$PREFIX/lib"
+        --buildtype=release -Dexamples=false -Dxwayland=enabled
     record_ref WLROOTS "$WLROOTS_REF"
     # labwc must be relinked against the new wlroots.
     force_labwc=1
@@ -183,6 +172,7 @@ build_labwc() {
         return
     fi
     log "Building labwc $LABWC_REF"
+    build_wayland_protocols
     fetch labwc "$LABWC_REPO" "$LABWC_REF"
     meson_build "$SRC/labwc" \
         --prefix="$PREFIX" --buildtype=release \
@@ -299,7 +289,6 @@ EOF
 
 [ -n "$skip_apt" ] || install_packages
 mkdir -p "$SRC"
-wants deps && build_deps
 wants wlroots && build_wlroots
 wants labwc && build_labwc
 wants quickshell && build_quickshell
