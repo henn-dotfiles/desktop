@@ -114,8 +114,8 @@ install_packages() {
     log "Adding the DMS PPAs and installing packages"
     $SUDO apt-get update
     $SUDO apt-get install -y software-properties-common git
-    $SUDO add-apt-repository -y ppa:avengemedia/dms
-    $SUDO add-apt-repository -y ppa:avengemedia/danklinux
+    $SUDO add-apt-repository -y ppa:duxlabs/dms
+    $SUDO add-apt-repository -y ppa:duxlabs/dux-repo
 
     # Build dependencies of wlroots and labwc.
     $SUDO apt-get install -y --no-install-recommends \

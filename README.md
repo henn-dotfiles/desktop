@@ -31,7 +31,7 @@ cd desktop
 
 The script:
 
-1. Adds the DMS PPAs (`ppa:avengemedia/dms`, `ppa:avengemedia/danklinux`)
+1. Adds the DMS PPAs (`ppa:duxlabs/dms`, `ppa:duxlabs/dux-repo`)
    and installs the build dependencies, Go and the `dms` package.
 2. Clones the sources at the pinned refs into `~/.cache/henn-desktop/src`.
 3. Prepares wayland-protocols 1.50 in the cache directory for the wlroots and
